@@ -6,19 +6,34 @@ from telegram.ext import Application, CommandHandler, CallbackQueryHandler, Cont
 
 # ========== КОНФИГУРАЦИЯ ==========
 TOKEN = "8839342539:AAHG0NuHKFraqukji7vGN4CaF1XHm8mNrjo"  # Замените на ваш токен от @BotFather
+
+# === НАСТРОЙКА PROXY (SOCKS5) ===
+# Укажите здесь адрес вашего SOCKS5 прокси
+# Если прокси без логина/пароля:
+# PROXY = "socks5://адрес:порт"
+# Если с логином/паролем:
+# PROXY = "socks5://логин:пароль@адрес:порт"
+# Если прокси не нужен, оставьте пустым: PROXY = ""
+PROXY = "socks5://94.103.13.179:40001"  # Пример (замените на свой)
 # =================================
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 def get_centers_list():
-    """Получает список центров через HTTP-запрос (без браузера)"""
+    """Получает список центров через HTTP-запрос с прокси"""
     url = "https://yadonor.ru/donorstvo/gde-sdat/where?region_id=79&city_id=112"
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
     }
+    
+    # Настраиваем прокси, если он указан
+    proxies = {}
+    if PROXY:
+        proxies = {"http": PROXY, "https": PROXY}
+    
     try:
-        response = requests.get(url, headers=headers, timeout=15)
+        response = requests.get(url, headers=headers, proxies=proxies, timeout=15)
         soup = BeautifulSoup(response.text, 'html.parser')
     except Exception as e:
         logger.error(f"Ошибка загрузки списка центров: {e}")
@@ -35,12 +50,17 @@ def get_centers_list():
     return centers
 
 def check_center_urgent(url, blood_group, rh):
-    """Проверяет статус для одного центра через HTTP-запрос"""
+    """Проверяет статус для одного центра через HTTP-запрос с прокси"""
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
     }
+    
+    proxies = {}
+    if PROXY:
+        proxies = {"http": PROXY, "https": PROXY}
+    
     try:
-        response = requests.get(url, headers=headers, timeout=10)
+        response = requests.get(url, headers=headers, proxies=proxies, timeout=10)
         soup = BeautifulSoup(response.text, 'html.parser')
         group_blocks = soup.select('.station-dashboard__data-col')
         for block in group_blocks:
@@ -63,7 +83,7 @@ def run_check(blood_group, rh):
     centers = get_centers_list()
     total = len(centers)
     if total == 0:
-        return "❌ Не удалось найти центры. Возможно, сайт временно недоступен."
+        return "❌ Не удалось найти центры. Возможно, сайт временно недоступен или прокси не работает."
     
     result = []
     for name, url in centers:
