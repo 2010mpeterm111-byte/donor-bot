@@ -14,7 +14,7 @@ TOKEN = "8839342539:AAHG0NuHKFraqukji7vGN4CaF1XHm8mNrjo"  # Замените н�
 # Если с логином/паролем:
 # PROXY = "socks5://логин:пароль@адрес:порт"
 # Если прокси не нужен, оставьте пустым: PROXY = ""
-PROXY = "socks5://94.103.13.179:40001"  # Пример (замените на свой)
+PROXY = "socks5://109.191.24.154:8081"  # Пример (замените на свой)
 # =================================
 
 logging.basicConfig(format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO)
