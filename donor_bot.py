@@ -5,7 +5,7 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
 # ========== КОНФИГУРАЦИЯ ==========
-TOKEN = "8839342539:AAFexMH1eRmxX42gT4T8Ic9Y6vOuP8u3rEE"  # Замените на ваш токен от @BotFather
+TOKEN = "8952431847:AAGFZ6HoC_eMIgVlBvNjt41WriCOab8Nppg"  # Замените на ваш токен от @BotFather
 
 # === НАСТРОЙКА PROXY (SOCKS5) ===
 # Укажите здесь адрес вашего SOCKS5 прокси
