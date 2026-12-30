@@ -1,7 +1,8 @@
 import logging
 import os
+import urllib.parse
+
 import requests
-from bs4 import BeautifulSoup
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
@@ -19,65 +20,113 @@ HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/91.0.4472.124 Safari/537.36"
-    )
+        "Chrome/159.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://yadonor.ru/donorstvo/gde-sdat/where?region_id=79&city_id=112",
+    "Accept": "application/json, text/plain, */*",
+    "X-Requested-With": "XMLHttpRequest",
 }
 
+PAGE_URL = "https://yadonor.ru/donorstvo/gde-sdat/where?region_id=79&city_id=112"
+API_URL = "https://yadonor.ru/api/blood_stations/list?region_id=79&city_id=112"
 
-def get_centers_list():
-    """Получает список центров через HTTP-запрос (без браузера)"""
-    url = "https://yadonor.ru/donorstvo/gde-sdat/where?region_id=79&city_id=112"
+
+def _make_session():
+    """Создаёт сессию с заголовками и XSRF-токеном."""
+    session = requests.Session()
+    session.headers.update(HEADERS)
     try:
-        response = requests.get(url, headers=HEADERS, timeout=15)
-        soup = BeautifulSoup(response.text, "html.parser")
+        session.get(PAGE_URL, timeout=15)
+        xsrf = session.cookies.get("XSRF-TOKEN")
+        if xsrf:
+            session.headers["X-Xsrf-Token"] = urllib.parse.unquote(xsrf)
+    except Exception as e:
+        logger.error(f"Не удалось получить XSRF-токен: {e}")
+    return session
+
+
+def get_centers():
+    """Получает список центров через JSON API."""
+    session = _make_session()
+    try:
+        response = session.get(API_URL, timeout=15)
+        response.raise_for_status()
+        data = response.json()
     except Exception as e:
         logger.error(f"Ошибка загрузки списка центров: {e}")
         return []
 
-    centers = []
-    for card in soup.select(".section-search__clinic"):
-        name_elem = card.select_one(".section-search__clinic-name")
-        name = name_elem.text.strip() if name_elem else "Название не найдено"
-        href = card.get("href")
-        if href:
-            full_url = "https://yadonor.ru" + href if href.startswith("/") else href
-            centers.append((name, full_url))
-    return centers
+    # API может вернуть список сразу или обёрнутый в {"data": [...]}
+    if isinstance(data, dict):
+        items = data.get("data") or data.get("items") or data.get("results") or []
+    elif isinstance(data, list):
+        items = data
+    else:
+        items = []
+
+    if items:
+        logger.info(f"Первый объект API: {items[0]}")
+        logger.info(f"Всего центров: {len(items)}")
+    else:
+        logger.warning(f"API вернул пустой список или неожиданную структуру: {str(data)[:500]}")
+    return items
 
 
-def check_center_urgent(url, blood_group, rh):
-    """Проверяет статус для одного центра через HTTP-запрос"""
-    try:
-        response = requests.get(url, headers=HEADERS, timeout=10)
-        soup = BeautifulSoup(response.text, "html.parser")
-        group_blocks = soup.select(".station-dashboard__data-col")
-        for block in group_blocks:
-            group_elem = block.select_one(".station-dashboard__data-group")
-            if not group_elem or blood_group not in group_elem.text:
+def _get_field(obj, *names, default=None):
+    """Ищет поле по нескольким возможным именам."""
+    for name in names:
+        if isinstance(obj, dict) and name in obj and obj[name] is not None:
+            return obj[name]
+    return default
+
+
+def check_center_urgent(center, blood_group, rh):
+    """Проверяет, нужна ли кровь данной группы в центре.
+
+    Точная логика зависит от структуры JSON. Здесь — адаптивная проверка:
+    ищем в данных центра группы крови и резус, проверяем признак 'red'/urgent.
+    """
+    # Вариант 1: у центра есть список групп/статусов
+    groups = _get_field(center, "blood_groups", "groups", "blood_group_data", "dashboard", "statuses")
+    if isinstance(groups, list):
+        for g in groups:
+            group_name = _get_field(g, "group", "blood_group", "name", "title", default="")
+            rh_name = _get_field(g, "rh", "rhesus", "rh_factor", default="")
+            urgent = _get_field(g, "urgent", "is_urgent", "red", "status", default=False)
+
+            if blood_group.split()[0] not in str(group_name):
                 continue
-            rh_indicators = block.select(".station-dashboard__data-value")
-            for indicator in rh_indicators:
-                if rh not in indicator.text:
-                    continue
-                if "red" in indicator.get("class", []):
-                    return True
+            rh_clean = rh.replace("Rh", "").strip()
+            if rh_clean not in str(rh_name):
+                continue
+            if urgent in (True, "red", "urgent", "critical", 1, "1"):
+                return True
         return False
-    except Exception as e:
-        logger.error(f"Ошибка проверки центра {url}: {e}")
-        return False
+
+    # Вариант 2: плоские поля прямо в объекте центра
+    group_name = str(_get_field(center, "blood_group", "group", default=""))
+    rh_name = str(_get_field(center, "rh", "rhesus", default=""))
+    urgent = _get_field(center, "urgent", "is_urgent", "status", default=False)
+    if blood_group.split()[0] in group_name:
+        rh_clean = rh.replace("Rh", "").strip()
+        if rh_clean in rh_name and urgent in (True, "red", "urgent", "critical", 1, "1"):
+            return True
+    return False
 
 
 def run_check(blood_group, rh):
-    """Основная функция проверки"""
-    centers = get_centers_list()
-    total = len(centers)
-    if total == 0:
-        return "❌ Не удалось найти центры. Возможно, сайт временно недоступен."
+    """Основная функция проверки."""
+    centers = get_centers()
+    if not centers:
+        return "❌ Не удалось получить данные о центрах. Возможно, сайт временно недоступен."
 
     result = []
-    for name, url in centers:
+    for center in centers:
+        name = str(_get_field(center, "name", "title", "clinic_name", default="Название не найдено"))
+        url = str(_get_field(center, "url", "link", "href", default=""))
         display_name = name[:40] + "..." if len(name) > 40 else name
-        if check_center_urgent(url, blood_group, rh):
+
+        if check_center_urgent(center, blood_group, rh):
             result.append(f"🩸 {display_name}\n   {url}")
 
     if result:
