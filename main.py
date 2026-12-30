@@ -1,8 +1,8 @@
+import asyncio
 import logging
 import os
-import urllib.parse
 
-import requests
+from playwright.async_api import async_playwright
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, CallbackQueryHandler, ContextTypes
 
@@ -14,58 +14,73 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/159.0.0.0 Safari/537.36"
-    ),
-    "Referer": "https://yadonor.ru/donorstvo/gde-sdat/where?region_id=79&city_id=112",
-    "Accept": "application/json, text/plain, */*",
-    "X-Requested-With": "XMLHttpRequest",
-}
-
 PAGE_URL = "https://yadonor.ru/donorstvo/gde-sdat/where?region_id=79&city_id=112"
-API_URL = "https://yadonor.ru/api/blood_stations/list?region_id=79&city_id=112"
+API_PART = "/api/blood_stations/list"
 
 
-def _make_session():
-    session = requests.Session()
-    session.headers.update(HEADERS)
-    try:
-        session.get(PAGE_URL, timeout=15)
-        xsrf = session.cookies.get("XSRF-TOKEN")
-        if xsrf:
-            session.headers["X-Xsrf-Token"] = urllib.parse.unquote(xsrf)
-    except Exception as e:
-        logger.error(f"Не удалось получить XSRF-токен: {e}")
-    return session
+async def fetch_centers_via_playwright():
+    """Открывает страницу в headless-браузере и перехватывает JSON blood_stations/list."""
+    captured = {}
 
+    async def on_response(response):
+        if API_PART in response.url and response.status == 200:
+            try:
+                captured["data"] = await response.json()
+                logger.info(f"Перехвачен API: {response.url}")
+            except Exception as e:
+                logger.error(f"Не удалось разобрать JSON: {e}")
 
-def get_centers():
-    session = _make_session()
-    try:
-        response = session.get(API_URL, timeout=15)
-        response.raise_for_status()
-        data = response.json()
-    except Exception as e:
-        logger.error(f"Ошибка загрузки списка центров: {e}")
-        return []
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
+        )
+        context = await browser.new_context(
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/159.0.0.0 Safari/537.36"
+            )
+        )
+        page = await context.new_page()
+        page.on("response", on_response)
 
-    items = data.get("data", []) if isinstance(data, dict) else []
+        try:
+            await page.goto(PAGE_URL, wait_until="networkidle", timeout=30000)
+        except Exception as e:
+            logger.error(f"Ошибка загрузки страницы: {e}")
+
+        # Даём время на перехват
+        await asyncio.sleep(2)
+        await browser.close()
+
+    data = captured.get("data")
+    if isinstance(data, dict):
+        items = data.get("data", [])
+    elif isinstance(data, list):
+        items = data
+    else:
+        items = []
+
     logger.info(f"Всего центров: {len(items)}")
     if items:
         logger.info(f"Первый объект API: {items[0]}")
     return items
 
 
-def run_check(blood_group, rh):
-    centers = get_centers()
+def run_check_sync(blood_group, rh):
+    """Синхронная обёртка для вызова из async-кода."""
+    try:
+        centers = asyncio.run(fetch_centers_via_playwright())
+    except Exception as e:
+        logger.error(f"Ошибка Playwright: {e}")
+        return "❌ Не удалось получить данные о центрах."
+
     if not centers:
         return "❌ Не удалось получить данные о центрах. Возможно, сайт временно недоступен."
 
-    lines = [f"🩸 Центры Санкт-Петербурга ({len(centers)}):"]
-    for c in centers[:10]:  # первые 10, чтобы не превысить лимит сообщения
+    lines = [f"🩸 *Центры Санкт-Петербурга* ({len(centers)}):"]
+    for c in centers[:10]:
         title = c.get("title", "Без названия")
         address = c.get("address", "")
         href = c.get("href", "")
@@ -161,8 +176,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
         try:
-            result = run_check(blood_group, rh_display)
-            await query.edit_message_text(result)
+            result = await asyncio.to_thread(run_check_sync, blood_group, rh_display)
+            await query.edit_message_text(result, parse_mode="Markdown")
         except Exception as e:
             await query.edit_message_text(f"❌ Ошибка при проверке: {e}")
         return
